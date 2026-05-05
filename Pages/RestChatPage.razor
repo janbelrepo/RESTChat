@@ -1,0 +1,150 @@
+﻿@page "/rest-chat"
+@using RESTChat.Models
+@using Microsoft.AspNetCore.Components.Web
+@inject RESTChat.Services.RestChatClientService Chat
+@inject IJSRuntime JS
+
+<h3>REST Chat</h3>
+
+<div class="mb-3 d-flex gap-2 align-items-center">
+    <input class="form-control" style="max-width: 260px;"
+           @bind="user" placeholder="User (optional)" />
+
+    <button class="btn btn-primary" @onclick="Connect" disabled="@connected">
+        Connect
+    </button>
+
+    <span class="badge @(connected ? "bg-success" : "bg-secondary")">
+        @(connected ? "Connected" : "Disconnected")
+    </span>
+</div>
+
+<hr />
+
+<div class="border rounded p-2 mb-3" style="height: 380px; overflow-y: auto; background: #fff;" id="chatBox">
+    @if (messages.Count == 0)
+    {
+        <div class="text-muted">No messages yet.</div>
+    }
+    else
+    {
+        @foreach (var m in messages)
+        {
+            var latency = (m.TimestampSent > 0 && m.TimestampReceived > 0)
+            ? (m.TimestampReceived - m.TimestampSent)
+            : (long?)null;
+
+            <div class="mb-2">
+                <div class="d-flex justify-content-between">
+                    <div><b>@m.User</b></div>
+                    <small class="text-muted">
+                        @FormatTime(m.TimestampReceived)
+                        @if (latency is not null)
+                        {
+                            <span class="ms-2">Latency: @latency ms</span>
+                        }
+                    </small>
+                </div>
+                <div style="white-space: pre-wrap;">@m.Text</div>
+            </div>
+        }
+    }
+</div>
+
+<div class="d-flex gap-2">
+    <input class="form-control"
+           @bind="text" @bind:event="oninput"
+           placeholder="Type a message..."
+           @onkeydown="HandleKeyDown" />
+
+    <button class="btn btn-success" @onclick="Send" disabled="@string.IsNullOrWhiteSpace(text)">
+        Send
+    </button>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(status))
+{
+    <div class="mt-2 text-muted small">@status</div>
+}
+
+@code {
+    private string user = "";
+    private string text = "";
+    private bool connected = false;
+    private string? status;
+
+    private readonly List<RestChatMessage> messages = new();
+    private readonly HashSet<string> seen = new(); // dedupe safety net
+    private bool _subscribed;
+
+    protected override void OnInitialized()
+    {
+        if (_subscribed) return;
+        _subscribed = true;
+
+        Chat.OnMessage += async m =>
+        {
+            // de-dupe: (received,user,text)
+            var key = $"{m.TimestampReceived}|{m.User}|{m.Text}";
+            if (seen.Add(key))
+            {
+                messages.Add(m);
+                await InvokeAsync(StateHasChanged);
+                await ScrollToBottomAsync();
+            }
+        };
+    }
+
+    private string EnsureUser()
+    {
+        if (!string.IsNullOrWhiteSpace(user))
+            return user.Trim();
+
+        // auto-generate username if empty
+        user = $"User_{Guid.NewGuid():N}".Substring(0, 10);
+        return user;
+    }
+
+    private async Task Connect()
+    {
+        if (connected) return;
+
+        var u = EnsureUser();
+        status = "Connecting...";
+        await Chat.ConnectAsync(u);
+        connected = true;
+        status = $"Connected as {u}";
+        await ScrollToBottomAsync();
+    }
+
+    private async Task Send()
+    {
+        var msg = text.Trim();
+        if (string.IsNullOrWhiteSpace(msg)) return;
+
+        if (!connected)
+            await Connect(); // auto-connect on first send
+
+        var u = EnsureUser();
+        await Chat.SendAsync(u, msg);
+        text = "";
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await Send();
+    }
+
+    private static string FormatTime(long ts)
+    {
+        if (ts <= 0) return "";
+        return DateTimeOffset.FromUnixTimeMilliseconds(ts).ToLocalTime().ToString("HH:mm:ss");
+    }
+
+    private async Task ScrollToBottomAsync()
+    {
+        await JS.InvokeVoidAsync("eval",
+            "(() => { const el = document.getElementById('chatBox'); if(el) el.scrollTop = el.scrollHeight; })()");
+    }
+}
